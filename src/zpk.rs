@@ -171,6 +171,7 @@ pub(crate) fn sos_from_zpk(z: &[Complex64], p: &[Complex64], k: f64) -> [f64; 6]
     [k, k * b1, k * b2, 1.0, a1, a2]
 }
 
+#[allow(clippy::same_item_push)]
 pub(crate) fn zpk2sos(zpk_filter: ZpkFilter) -> Vec<SosFilter> {
     let (mut z_cplx, mut z_real) = split_cplx_real(zpk_filter.z);
     let (mut p_cplx, mut p_real) = split_cplx_real(zpk_filter.p);
