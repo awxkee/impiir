@@ -24,8 +24,6 @@ let sos = ButterworthFilter::new(4)
 
 Always prefer SOS output (`.sos()`) over BA (`.ba()`) for orders above 4. The second-order section representation avoids the numerical precision issues that accumulate when multiplying high-order polynomial coefficients together.
 
-```
-
 This project is licensed under either of
 
 - BSD-3-Clause License (see [LICENSE](LICENSE.md))
