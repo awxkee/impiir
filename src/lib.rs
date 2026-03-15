@@ -5,12 +5,14 @@ use std::fmt::{Display, Formatter};
 mod butter;
 mod cheby1;
 mod cheby2;
+mod elliptic;
 mod filter_zpk;
 mod zpk;
 
 pub use butter::ButterworthFilter;
 pub use cheby1::Chebyshev1Filter;
 pub use cheby2::Chebyshev2Filter;
+pub use elliptic::EllipticFilter;
 
 #[derive(Debug, Copy, Clone)]
 pub struct SosFilter {
@@ -64,6 +66,9 @@ pub enum ImpliirError {
     InvalidFrequency,
     /// Bandpass requires two frequencies with 0 < low < high < Nyquist.
     InvalidBandFrequencies,
+    InvalidRipple,
+    InvalidAttenuation,
+    InvalidRpRsCombination,
 }
 
 impl Error for ImpliirError {}
@@ -74,6 +79,9 @@ impl Display for ImpliirError {
             ImpliirError::InvalidOrder => f.write_str("Invalid order"),
             ImpliirError::InvalidFrequency => f.write_str("Invalid frequency"),
             ImpliirError::InvalidBandFrequencies => f.write_str("Invalid band frequencies"),
+            ImpliirError::InvalidRipple => f.write_str("Invalid ripple"),
+            ImpliirError::InvalidAttenuation => f.write_str("Invalid attenuation"),
+            ImpliirError::InvalidRpRsCombination => f.write_str("Invalid rp combination"),
         }
     }
 }
