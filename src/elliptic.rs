@@ -33,8 +33,6 @@ use num_complex::Complex64;
 use pxfm::{f_asin, f_cosh, f_exp, f_exp10m1, f_pow, f_sin, f_sincos, f_tanh, f_tanpi};
 use std::f64::consts::PI;
 
-// ─── builder ─────────────────────────────────────────────────────────────────
-
 /// Builder for an elliptic (Cauer) IIR filter, matching `scipy.signal.ellip`.
 ///
 /// Elliptic filters have equiripple in both the passband and stopband,
@@ -104,7 +102,7 @@ impl EllipticFilter {
     }
 
     /// Design the filter and return second-order sections.
-    pub fn sos(self) -> Result<Vec<SosFilter>, ImpliirError> {
+    pub fn sos(self) -> Result<Vec<SosFilter<f64>>, ImpliirError> {
         let zpk = elliptic_zpk(
             self.order,
             self.rp,
@@ -447,7 +445,7 @@ mod elliptic_tests {
 
     const ATOL: f64 = 1e-7;
 
-    fn assert_sos_close(got: &[SosFilter], expected: &[[f64; 6]], label: &str) {
+    fn assert_sos_close(got: &[SosFilter<f64>], expected: &[[f64; 6]], label: &str) {
         assert_eq!(
             got.len(),
             expected.len(),

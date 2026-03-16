@@ -79,7 +79,7 @@ impl ButterworthFilter {
     }
 
     /// Design the filter and return second-order sections.
-    pub fn sos(self) -> Result<Vec<SosFilter>, ImpliirError> {
+    pub fn sos(self) -> Result<Vec<SosFilter<f64>>, ImpliirError> {
         let zpk = filter_zpk(
             self.order,
             0.,
@@ -143,7 +143,7 @@ mod butter_tests {
 
     const ATOL: f64 = 1e-8;
 
-    fn assert_sos_close(got: &[SosFilter], expected: &[[f64; 6]], label: &str) {
+    fn assert_sos_close(got: &[SosFilter<f64>], expected: &[[f64; 6]], label: &str) {
         assert_eq!(
             got.len(),
             expected.len(),

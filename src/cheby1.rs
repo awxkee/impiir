@@ -33,8 +33,6 @@ use crate::{BaFilter, FilterType, ImpliirError, SosFilter, ZpkFilter};
 use num_complex::Complex64;
 use pxfm::{f_asinh, f_cosh, f_exp10, f_sincospi, f_sinh};
 
-// ─── builder ─────────────────────────────────────────────────────────────────
-
 /// Builder for a Chebyshev Type I IIR filter.
 ///
 /// Chebyshev Type I filters have equiripple in the passband and a monotone
@@ -92,7 +90,7 @@ impl Chebyshev1Filter {
     }
 
     /// Design the filter and return second-order sections.
-    pub fn sos(self) -> Result<Vec<SosFilter>, ImpliirError> {
+    pub fn sos(self) -> Result<Vec<SosFilter<f64>>, ImpliirError> {
         let zpk = filter_zpk(
             self.order,
             self.rp,
@@ -190,7 +188,7 @@ mod cheby1_tests {
         }
     }
 
-    fn assert_sos_close(got: &[SosFilter], expected: &[[f64; 6]], label: &str) {
+    fn assert_sos_close(got: &[SosFilter<f64>], expected: &[[f64; 6]], label: &str) {
         assert_eq!(
             got.len(),
             expected.len(),

@@ -15,23 +15,42 @@ pub use cheby2::Chebyshev2Filter;
 pub use elliptic::EllipticFilter;
 
 #[derive(Debug, Copy, Clone)]
-pub struct SosFilter {
-    pub b: [f64; 3],
-    pub a: [f64; 3],
+pub struct SosFilter<T> {
+    pub b: [T; 3],
+    pub a: [T; 3],
 }
 
-impl SosFilter {
-    pub fn new(b: [f64; 3], a: [f64; 3]) -> Self {
+impl<T> SosFilter<T> {
+    pub fn new(b: [T; 3], a: [T; 3]) -> Self {
         Self { b, a }
     }
 }
 
-impl From<[f64; 6]> for SosFilter {
-    fn from(row: [f64; 6]) -> Self {
+impl<T: Copy> From<[T; 6]> for SosFilter<T> {
+    fn from(row: [T; 6]) -> Self {
         Self {
             b: [row[0], row[1], row[2]],
             a: [row[3], row[4], row[5]],
         }
+    }
+}
+
+impl SosFilter<f64> {
+    pub fn to_f32(&self) -> SosFilter<f32> {
+        SosFilter::<f32>::new(
+            self.b
+                .iter()
+                .map(|&x| x as f32)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+            self.a
+                .iter()
+                .map(|&x| x as f32)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+        )
     }
 }
 
