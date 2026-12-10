@@ -28,7 +28,55 @@
  */
 use crate::zpk::{bilinear_zpk, lp2bp_zpk, lp2hp_zpk, lp2lp_zpk};
 use crate::{FilterType, ImpliirError, ZpkFilter};
+use num_complex::Complex64;
 use pxfm::f_tanpi;
+
+/// Checks the sample rate and the band edges and returns the pre-warped analog frequencies
+/// `4 * tan(pi * f / fs)` (the bilinear transform below runs at a sample rate of 2).
+///
+/// The comparisons are written so that NaN fails them.
+pub(crate) fn warped_frequencies(
+    ftype: FilterType,
+    freqs: [f64; 2],
+    fs: f64,
+) -> Result<[f64; 2], ImpliirError> {
+    let nyquist = fs / 2.0;
+    match ftype {
+        FilterType::Lowpass | FilterType::Highpass => {
+            let f = freqs[0];
+            if !(fs.is_finite() && f > 0.0 && f < nyquist) {
+                return Err(ImpliirError::InvalidFrequency);
+            }
+            let wn = f / nyquist; // normalize to 0..1
+            Ok([4.0 * f_tanpi(wn * 0.5), 0.0])
+        }
+        FilterType::Bandpass => {
+            let (lo, hi) = (freqs[0], freqs[1]);
+            if !(fs.is_finite() && lo > 0.0 && lo < hi && hi < nyquist) {
+                return Err(ImpliirError::InvalidBandFrequencies);
+            }
+            let wn_lo = lo / nyquist;
+            let wn_hi = hi / nyquist;
+            Ok([4.0 * f_tanpi(wn_lo * 0.5), 4.0 * f_tanpi(wn_hi * 0.5)])
+        }
+    }
+}
+
+/// Turns an analog low-pass prototype into the digital filter that was asked for.
+pub(crate) fn transform(prototype: ZpkFilter, ftype: FilterType, warped: [f64; 2]) -> ZpkFilter {
+    let ZpkFilter { z, p, k } = prototype;
+    let (z, p, k) = match ftype {
+        FilterType::Lowpass => lp2lp_zpk(z, p, k, warped[0]),
+        FilterType::Highpass => lp2hp_zpk(z, p, k, warped[0]),
+        FilterType::Bandpass => {
+            let bw = warped[1] - warped[0];
+            let wo = (warped[0] * warped[1]).sqrt();
+            lp2bp_zpk(z, p, k, wo, bw)
+        }
+    };
+    let (z, p, k) = bilinear_zpk(z, p, k, 2.0);
+    ZpkFilter { z, p, k }
+}
 
 pub(crate) fn filter_zpk(
     order: usize,
@@ -41,41 +89,24 @@ pub(crate) fn filter_zpk(
     if order == 0 {
         return Err(ImpliirError::InvalidOrder);
     }
-    let nyquist = fs / 2.0;
+    let warped = warped_frequencies(ftype, freqs, fs)?;
+    check_poles(transform(filter(order, rp), ftype, warped))
+}
 
-    let warped: Vec<f64> = match ftype {
-        FilterType::Lowpass | FilterType::Highpass => {
-            let f = freqs[0];
-            if f <= 0.0 || f >= nyquist {
-                return Err(ImpliirError::InvalidFrequency);
-            }
-            let wn = f / nyquist; // normalise to 0..1
-            vec![4.0 * f_tanpi(wn * 0.5)] // 2 * 2.0 * tan(pi*wn/2)
-        }
-        FilterType::Bandpass => {
-            let (lo, hi) = (freqs[0], freqs[1]);
-            if lo <= 0.0 || hi >= nyquist || lo >= hi {
-                return Err(ImpliirError::InvalidBandFrequencies);
-            }
-            let wn_lo = lo / nyquist;
-            let wn_hi = hi / nyquist;
-            vec![4.0 * f_tanpi(wn_lo * 0.5), 4.0 * f_tanpi(wn_hi * 0.5)]
-        }
+/// Rejects a digital design with a pole closer to the unit circle than `f64` can resolve.
+///
+/// Next to 1, doubles are 1.1e-16 apart, so the distance of a pole to the circle, which sets how
+/// fast it decays, is lost when it is that small: the pole rounds onto the circle (a section that
+/// never decays) or to one of the last doubles below 1 (a pole that decays orders of magnitude
+/// faster than designed). A distance of at least 4 epsilon is held to within about 6%. Written
+/// so that NaN fails.
+pub(crate) fn check_poles(designed: ZpkFilter) -> Result<ZpkFilter, ImpliirError> {
+    let too_close = |p: &Complex64| {
+        let distance = 1.0 - p.norm();
+        distance.is_nan() || distance < 4.0 * f64::EPSILON
     };
-
-    let ZpkFilter { z, p, k } = filter(order, rp);
-
-    let (z, p, k) = match ftype {
-        FilterType::Lowpass => lp2lp_zpk(z, p, k, warped[0]),
-        FilterType::Highpass => lp2hp_zpk(z, p, k, warped[0]),
-        FilterType::Bandpass => {
-            let bw = warped[1] - warped[0];
-            let wo = (warped[0] * warped[1]).sqrt();
-            lp2bp_zpk(z, p, k, wo, bw)
-        }
-    };
-
-    let (z, p, k) = bilinear_zpk(z, p, k, 2.0);
-
-    Ok(ZpkFilter { z, p, k })
+    if designed.p.iter().any(too_close) {
+        return Err(ImpliirError::PolesTooCloseToUnitCircle);
+    }
+    Ok(designed)
 }

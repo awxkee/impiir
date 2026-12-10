@@ -38,7 +38,7 @@ pub struct ButterworthFilter {
     order: usize,
     filter_type: FilterType,
     freqs: [f64; 2],
-    /// Sample rate in Hz; defaults to 2.0 so that frequencies are normalised
+    /// Sample rate in Hz; defaults to 2.0 so that frequencies are normalized
     /// fractions of Nyquist, matching scipy's convention when `fs` is omitted.
     fs: f64,
 }
@@ -444,5 +444,71 @@ mod butter_tests {
         let ba_from_zpk = zpk2tf(&zpk);
         assert_vec_close(&ba_from_zpk.b, &ba.b, "roundtrip b");
         assert_vec_close(&ba_from_zpk.a, &ba.a, "roundtrip a");
+    }
+
+    /// A cutoff so close to 0 that the poles land within 4 epsilon of the unit circle, where f64
+    /// cannot tell how fast they decay, is an error rather than a filter that rings forever.
+    #[test]
+    fn test_poles_too_close_to_the_unit_circle_are_an_error() {
+        for zpk in [
+            ButterworthFilter::new(8).lowpass(1e-15).zpk(),
+            ButterworthFilter::new(8).lowpass(1e-17).zpk(),
+            ButterworthFilter::new(4).bandpass(0.1, 0.1 + 1e-15).zpk(),
+        ] {
+            assert_eq!(zpk.err(), Some(ImpliirError::PolesTooCloseToUnitCircle));
+        }
+        // 6.2e-15 and 2.2e-15 from the circle: still resolved
+        for zpk in [
+            ButterworthFilter::new(8).lowpass(1e-14).zpk().unwrap(),
+            ButterworthFilter::new(2)
+                .highpass(1.0 - 1e-15)
+                .zpk()
+                .unwrap(),
+        ] {
+            assert!(zpk.p.iter().all(|p| 1.0 - p.norm() >= 4.0 * f64::EPSILON));
+        }
+    }
+
+    #[test]
+    fn test_frequencies_that_are_not_numbers_are_errors() {
+        let low = |f, fs| ButterworthFilter::new(4).lowpass(f).sample_rate(fs).sos();
+        for (f, fs) in [
+            (f64::NAN, 2.0),
+            (f64::INFINITY, 2.0),
+            (0.1, f64::NAN),
+            (0.1, f64::INFINITY),
+            (0.1, 0.0),
+            (0.1, -2.0),
+            (0.0, 2.0),
+            (1.0, 2.0),
+        ] {
+            assert_eq!(
+                low(f, fs).unwrap_err(),
+                ImpliirError::InvalidFrequency,
+                "f={f} fs={fs}"
+            );
+        }
+        let band = |lo, hi| ButterworthFilter::new(4).bandpass(lo, hi).sos();
+        for (lo, hi) in [
+            (f64::NAN, 0.5),
+            (0.1, f64::NAN),
+            (0.5, 0.1),
+            (0.3, 0.3),
+            (0.0, 0.5),
+            (0.1, 1.0),
+        ] {
+            assert_eq!(
+                band(lo, hi).unwrap_err(),
+                ImpliirError::InvalidBandFrequencies,
+                "{lo} {hi}"
+            );
+        }
+        // all three outputs take the same checks
+        assert!(ButterworthFilter::new(2).highpass(f64::NAN).ba().is_err());
+        assert!(ButterworthFilter::new(2).highpass(f64::NAN).zpk().is_err());
+        assert_eq!(
+            ButterworthFilter::new(0).lowpass(0.1).sos().unwrap_err(),
+            ImpliirError::InvalidOrder
+        );
     }
 }

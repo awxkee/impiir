@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use num_complex::Complex;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -7,6 +9,7 @@ mod cheby1;
 mod cheby2;
 mod elliptic;
 mod filter_zpk;
+mod mla;
 mod zpk;
 
 pub use butter::ButterworthFilter;
@@ -78,6 +81,7 @@ pub struct ZpkFilter {
 }
 
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ImpliirError {
     /// Filter order must be ≥ 1.
     InvalidOrder,
@@ -87,7 +91,15 @@ pub enum ImpliirError {
     InvalidBandFrequencies,
     InvalidRipple,
     InvalidAttenuation,
+    /// Elliptic ripple and attenuation the analog prototype cannot be computed for in `f64`, for
+    /// example an attenuation so high next to the ripple that their ratio underflows.
     InvalidRpRsCombination,
+    /// The designed filter has a pole closer to the unit circle than `f64` can resolve: less than
+    /// `4 * f64::EPSILON` from it, where the rounding of the pole changes how fast it decays by
+    /// more than about 6%, or puts it on the circle (a section that never decays). Happens with
+    /// a high order together with a low elliptic attenuation, a huge Chebyshev ripple, or a
+    /// cutoff extremely close to 0 or to Nyquist.
+    PolesTooCloseToUnitCircle,
 }
 
 impl Error for ImpliirError {}
@@ -100,7 +112,10 @@ impl Display for ImpliirError {
             ImpliirError::InvalidBandFrequencies => f.write_str("Invalid band frequencies"),
             ImpliirError::InvalidRipple => f.write_str("Invalid ripple"),
             ImpliirError::InvalidAttenuation => f.write_str("Invalid attenuation"),
-            ImpliirError::InvalidRpRsCombination => f.write_str("Invalid rp combination"),
+            ImpliirError::InvalidRpRsCombination => f.write_str("Invalid rp/rs combination"),
+            ImpliirError::PolesTooCloseToUnitCircle => {
+                f.write_str("Poles closer to the unit circle than f64 can resolve")
+            }
         }
     }
 }

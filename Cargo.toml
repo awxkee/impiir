@@ -1,6 +1,6 @@
 [package]
 name = "impiir"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "IIR filter design"
 readme = "./README.md"
@@ -17,7 +17,7 @@ include = ["/src/", "/README.md", "/LICENSE.md", "/LICENSE-APACHE.md"]
 
 [dependencies]
 num-complex = "0.4.6"
-pxfm = "0.1.28"
+pxfm = "0.2.0"
 
 [package.metadata.docs.rs]
 # To build locally:
