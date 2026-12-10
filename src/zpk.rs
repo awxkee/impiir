@@ -26,8 +26,10 @@
  * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::mla::{cdiv, cmul, cmul_add, cmul_sub, fmla, rdiv};
 use crate::{BaFilter, SosFilter, ZpkFilter};
 use num_complex::Complex64;
+use pxfm::f_pow;
 
 /// Split into (one-per-conjugate-pair complex, real) lists.
 /// Each entry in the complex list is the positive-imaginary element.
@@ -69,11 +71,9 @@ pub(crate) fn pop_worst_pole(
     let best_c = p_cplx
         .iter()
         .enumerate()
-        .min_by(|&(_, &a), &(_, &b)| unit_dist(a).partial_cmp(&unit_dist(b)).unwrap());
+        .min_by(|&(_, &a), &(_, &b)| unit_dist(a).total_cmp(&unit_dist(b)));
     let best_r = p_real.iter().enumerate().min_by(|&(_, &a), &(_, &b)| {
-        unit_dist(Complex64::from(a))
-            .partial_cmp(&unit_dist(Complex64::from(b)))
-            .unwrap()
+        unit_dist(Complex64::from(a)).total_cmp(&unit_dist(Complex64::from(b)))
     });
 
     match (best_c, best_r) {
@@ -112,11 +112,11 @@ pub(crate) fn pop_nearest_zero_any(
     let best_c = z_cplx
         .iter()
         .enumerate()
-        .min_by(|&(_, &a), &(_, &b)| (p - a).norm().partial_cmp(&(p - b).norm()).unwrap());
+        .min_by(|&(_, &a), &(_, &b)| (p - a).norm().total_cmp(&(p - b).norm()));
     let best_r = z_real
         .iter()
         .enumerate()
-        .min_by(|&(_, &a), &(_, &b)| (p - a).norm().partial_cmp(&(p - b).norm()).unwrap());
+        .min_by(|&(_, &a), &(_, &b)| (p - a).norm().total_cmp(&(p - b).norm()));
 
     match (best_c, best_r) {
         (Some((ci, &c)), Some((ri, &r))) => {
@@ -145,7 +145,7 @@ pub(crate) fn pop_nearest_real_zero(z_real: &mut Vec<f64>, p: Complex64) -> Opti
     let idx = z_real
         .iter()
         .enumerate()
-        .min_by(|&(_, &a), &(_, &b)| (p - a).norm().partial_cmp(&(p - b).norm()).unwrap())
+        .min_by(|&(_, &a), &(_, &b)| (p - a).norm().total_cmp(&(p - b).norm()))
         .map(|(i, _)| i)?;
     Some(z_real.remove(idx))
 }
@@ -161,12 +161,12 @@ pub(crate) fn sos_from_zpk(z: &[Complex64], p: &[Complex64], k: f64) -> [f64; 6]
     let (b1, b2) = match z.len() {
         0 => (0.0, 0.0),
         1 => (-z[0].re, 0.0),
-        _ => (-(z[0] + z[1]).re, (z[0] * z[1]).re),
+        _ => (-(z[0] + z[1]).re, cmul(z[0], z[1]).re),
     };
     let (a1, a2) = match p.len() {
         0 => (0.0, 0.0),
         1 => (-p[0].re, 0.0),
-        _ => (-(p[0] + p[1]).re, (p[0] * p[1]).re),
+        _ => (-(p[0] + p[1]).re, cmul(p[0], p[1]).re),
     };
     [k, k * b1, k * b2, 1.0, a1, a2]
 }
@@ -269,7 +269,7 @@ pub(crate) fn poly(roots: &[Complex64]) -> Vec<f64> {
         let mut next = vec![Complex64::from(0.0); coeffs.len() + 1];
         for (i, &c) in coeffs.iter().enumerate() {
             next[i] += c;
-            next[i + 1] -= c * r;
+            next[i + 1] = cmul_sub(c, r, next[i + 1]);
         }
         coeffs = next;
     }
@@ -304,10 +304,10 @@ pub(crate) fn bilinear_zpk(
     let fs2_c = Complex64::from(fs2);
 
     // z_z = (fs2 + z) / (fs2 - z)
-    let z_d: Vec<Complex64> = z.iter().map(|&zi| (fs2_c + zi) / (fs2_c - zi)).collect();
+    let z_d: Vec<Complex64> = z.iter().map(|&zi| cdiv(fs2_c + zi, fs2_c - zi)).collect();
 
     // p_z = (fs2 + p) / (fs2 - p)
-    let p_d: Vec<Complex64> = p.iter().map(|&pi| (fs2_c + pi) / (fs2_c - pi)).collect();
+    let p_d: Vec<Complex64> = p.iter().map(|&pi| cdiv(fs2_c + pi, fs2_c - pi)).collect();
 
     // Zeros at infinity → Nyquist frequency (z = -1)
     // degree = len(p) - len(z), clamped to 0
@@ -318,11 +318,11 @@ pub(crate) fn bilinear_zpk(
     // k_z = k * real(prod(fs2 - z) / prod(fs2 - p))
     let num: Complex64 = z
         .iter()
-        .fold(Complex64::from(k), |acc, &zi| acc * (fs2_c - zi));
+        .fold(Complex64::from(k), |acc, &zi| cmul(acc, fs2_c - zi));
     let den: Complex64 = p
         .iter()
-        .fold(Complex64::from(1.0), |acc, &pi| acc * (fs2_c - pi));
-    let k_d = (num / den).re;
+        .fold(Complex64::from(1.0), |acc, &pi| cmul(acc, fs2_c - pi));
+    let k_d = cdiv(num, den).re;
 
     (z_d_full, p_d, k_d)
 }
@@ -336,7 +336,7 @@ pub(crate) fn lp2lp_zpk(
     let degree = p.len() as i32 - z.len() as i32;
     let z2 = z.iter().map(|&zi| zi * wo).collect();
     let p2 = p.iter().map(|&pi| pi * wo).collect();
-    (z2, p2, k * wo.powi(degree))
+    (z2, p2, k * f_pow(wo, degree as f64))
 }
 
 /// Transform a lowpass filter prototype to a highpass filter.
@@ -372,10 +372,10 @@ pub(crate) fn lp2hp_zpk(
     let degree = p.len() as i32 - z.len() as i32;
 
     // z_hp = wo / z  (invert + scale each zero)
-    let mut z_hp: Vec<Complex64> = z.iter().map(|&zi| Complex64::from(wo) / zi).collect();
+    let mut z_hp: Vec<Complex64> = z.iter().map(|&zi| cdiv(Complex64::from(wo), zi)).collect();
 
     // p_hp = wo / p  (invert + scale each pole)
-    let p_hp: Vec<Complex64> = p.iter().map(|&pi| Complex64::from(wo) / pi).collect();
+    let p_hp: Vec<Complex64> = p.iter().map(|&pi| cdiv(Complex64::from(wo), pi)).collect();
 
     // LP zeros at infinity → HP zeros at origin
     z_hp.extend(std::iter::repeat_n(
@@ -385,9 +385,13 @@ pub(crate) fn lp2hp_zpk(
 
     // Gain: k * real(prod(-z) / prod(-p))
     // Must be done in complex arithmetic; .re taken only at the end.
-    let prod_neg_z: Complex64 = z.iter().fold(Complex64::from(1.0), |acc, &zi| acc * (-zi));
-    let prod_neg_p: Complex64 = p.iter().fold(Complex64::from(1.0), |acc, &pi| acc * (-pi));
-    let k_hp = k * (prod_neg_z / prod_neg_p).re;
+    let prod_neg_z: Complex64 = z
+        .iter()
+        .fold(Complex64::from(1.0), |acc, &zi| cmul(acc, -zi));
+    let prod_neg_p: Complex64 = p
+        .iter()
+        .fold(Complex64::from(1.0), |acc, &pi| cmul(acc, -pi));
+    let k_hp = k * cdiv(prod_neg_z, prod_neg_p).re;
 
     (z_hp, p_hp, k_hp)
 }
@@ -401,11 +405,24 @@ pub(crate) fn lp2bp_zpk(
 ) -> (Vec<Complex64>, Vec<Complex64>, f64) {
     let wo2 = wo * wo;
 
+    // Each root c becomes the two roots of s^2 - t s + wo^2 = 0 with t = c bw, which SciPy
+    // writes as (t ± sqrt(t^2 - 4 wo^2)) / 2. One of the two cancels when |t| >> wo (a pole far
+    // from the band, or a very wide band), so only the one where t and the square root point
+    // the same way is taken from that formula, and the other from the product of the roots,
+    // wo^2. The order of the pair is the same as SciPy's.
     let bp_pair = |c: Complex64| -> [Complex64; 2] {
         let t = c * bw;
-        let disc = t * t - Complex64::from(4.0 * wo2);
-        let sq = disc.sqrt();
-        [(t + sq) / 2.0, (t - sq) / 2.0]
+        // t^2 - 4 wo^2. Adding -0.0 to the imaginary part leaves it as it is, also the sign of a
+        // zero, which picks the branch of the square root (as subtracting a real number does in
+        // SciPy); adding +0.0 would turn -0.0 into +0.0 and swap the pair.
+        let sq = cmul_add(t, t, Complex64::new(-4.0 * wo2, -0.0)).sqrt();
+        if fmla(t.re, sq.re, t.im * sq.im) >= 0.0 {
+            let plus = (t + sq) / 2.0;
+            [plus, rdiv(wo2, plus)]
+        } else {
+            let minus = (t - sq) / 2.0;
+            [rdiv(wo2, minus), minus]
+        }
     };
 
     let z2: Vec<Complex64> = z.iter().flat_map(|&zi| bp_pair(zi)).collect();
@@ -415,5 +432,5 @@ pub(crate) fn lp2bp_zpk(
     let mut z2_full = z2;
     z2_full.extend(std::iter::repeat_n(Complex64::new(0.0, 0.0), degree));
 
-    (z2_full, p2, k * bw.powi(degree as i32))
+    (z2_full, p2, k * f_pow(bw, degree as f64))
 }

@@ -28,11 +28,11 @@
  */
 
 use crate::filter_zpk::filter_zpk;
+use crate::mla::{cdiv, cmul};
 use crate::zpk::{zpk2sos, zpk2tf};
 use crate::{BaFilter, FilterType, ImpliirError, SosFilter, ZpkFilter};
 use num_complex::Complex64;
-use pxfm::{f_asinh, f_cosh, f_csc, f_exp10, f_sincospi, f_sinh};
-use std::f64::consts::PI;
+use pxfm::{f_asinh, f_cosh, f_exp10m1, f_sincospi, f_sinh, f_sinpi};
 
 /// Builder for a Chebyshev Type II IIR filter.
 ///
@@ -100,32 +100,29 @@ impl Chebyshev2Filter {
     ///
     /// Preferred for high-order filters due to superior numerical stability.
     pub fn sos(self) -> Result<Vec<SosFilter<f64>>, ImpliirError> {
-        let zpk = filter_zpk(
-            self.order,
-            self.rs,
-            self.filter_type,
-            self.freqs,
-            self.fs,
-            cheb2ap,
-        )?;
+        let zpk = self.design()?;
         Ok(zpk2sos(zpk))
     }
 
     /// Design the filter and return transfer function coefficients `(b, a)`.
     pub fn ba(self) -> Result<BaFilter, ImpliirError> {
-        let zpk = filter_zpk(
-            self.order,
-            self.rs,
-            self.filter_type,
-            self.freqs,
-            self.fs,
-            cheb2ap,
-        )?;
+        let zpk = self.design()?;
         Ok(zpk2tf(&zpk))
     }
 
     /// Design the filter and return zeros, poles, and gain.
     pub fn zpk(self) -> Result<ZpkFilter, ImpliirError> {
+        self.design()
+    }
+
+    /// Validates the stopband attenuation and designs the filter.
+    fn design(self) -> Result<ZpkFilter, ImpliirError> {
+        // 10^(rs / 10) - 1 must be finite, and large enough that 1 plus it is not 1 in f64
+        // (an attenuation below about 5e-16 dB); written so that NaN fails.
+        let ratio = f_exp10m1(0.1 * self.rs);
+        if !(self.rs > 0.0 && ratio.is_finite() && 1.0 + ratio > 1.0) {
+            return Err(ImpliirError::InvalidAttenuation);
+        }
         filter_zpk(
             self.order,
             self.rs,
@@ -149,8 +146,8 @@ fn cheb2ap(order: usize, rs: f64) -> ZpkFilter {
     let n = order as f64;
 
     // Stopband ripple factor and hyperbolic parameter
-    let de = 1.0 / (f_exp10(0.1 * rs) - 1.0).sqrt();
-    let mu = f_asinh(1.0 / de) / n;
+    // 1 / de = sqrt(10^(rs/10) - 1), without the cancellation of `10^x - 1`
+    let mu = f_asinh(f_exp10m1(0.1 * rs).sqrt()) / n;
 
     // Zeros: purely imaginary, at 1/sin(m*pi/(2N))
     // For odd order, m skips 0 (which would give infinity); for even it doesn't arise.
@@ -177,9 +174,8 @@ fn cheb2ap(order: usize, rs: f64) -> ZpkFilter {
     let zeros: Vec<Complex64> = m_zeros
         .iter()
         .map(|&m| {
-            let angle = m as f64 * PI / (2.0 * n);
-            // z = i / sin(m*pi/(2N))
-            Complex64::new(0.0, f_csc(angle))
+            // z = i / sin(m*pi/(2N)); sinpi takes the fraction of pi exactly
+            Complex64::new(0.0, 1.0 / f_sinpi(m as f64 / (2.0 * n)))
         })
         .collect();
 
@@ -193,18 +189,18 @@ fn cheb2ap(order: usize, rs: f64) -> ZpkFilter {
             let s_re = f_sinh(mu) * v_sincospi.1;
             let s_im = f_cosh(mu) * v_sincospi.0;
             let s = Complex64::new(s_re, s_im);
-            -Complex64::from(1.0) / s
+            cdiv(-Complex64::from(1.0), s)
         })
         .collect();
 
     // Gain: real(prod(-p) / prod(-z))
     let prod_neg_p: Complex64 = poles
         .iter()
-        .fold(Complex64::from(1.0), |acc, &p| acc * (-p));
+        .fold(Complex64::from(1.0), |acc, &p| cmul(acc, -p));
     let prod_neg_z: Complex64 = zeros
         .iter()
-        .fold(Complex64::from(1.0), |acc, &z| acc * (-z));
-    let k = (prod_neg_p / prod_neg_z).re;
+        .fold(Complex64::from(1.0), |acc, &z| cmul(acc, -z));
+    let k = cdiv(prod_neg_p, prod_neg_z).re;
 
     ZpkFilter {
         z: zeros,
@@ -552,5 +548,38 @@ mod cheby2_tests {
                 "zero {z:?} looks like a Butterworth zero at -1"
             );
         }
+    }
+
+    #[test]
+    fn test_attenuation_must_be_positive_and_finite() {
+        for rs in [0.0, -3.0, f64::NAN, f64::INFINITY, 1e-300, 1e6] {
+            for order in [1, 2, 4, 7] {
+                let f = Chebyshev2Filter::new(order, rs).lowpass(0.1);
+                assert_eq!(
+                    f.sos().unwrap_err(),
+                    ImpliirError::InvalidAttenuation,
+                    "rs={rs} n={order}"
+                );
+                assert_eq!(f.ba().unwrap_err(), ImpliirError::InvalidAttenuation);
+                assert_eq!(f.zpk().unwrap_err(), ImpliirError::InvalidAttenuation);
+            }
+        }
+        assert!(
+            Chebyshev2Filter::new(4, 40.0)
+                .highpass(f64::NAN)
+                .sos()
+                .is_err()
+        );
+    }
+
+    /// A cutoff next to 0 puts poles within 4 epsilon of the unit circle.
+    #[test]
+    fn test_poles_too_close_to_the_unit_circle_are_an_error() {
+        let f = |cutoff| Chebyshev2Filter::new(8, 40.0).lowpass(cutoff).zpk();
+        assert_eq!(
+            f(1e-15).err(),
+            Some(ImpliirError::PolesTooCloseToUnitCircle)
+        );
+        assert!(f(1e-9).is_ok());
     }
 }

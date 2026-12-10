@@ -28,10 +28,11 @@
  */
 
 use crate::filter_zpk::filter_zpk;
+use crate::mla::cmul;
 use crate::zpk::{zpk2sos, zpk2tf};
 use crate::{BaFilter, FilterType, ImpliirError, SosFilter, ZpkFilter};
 use num_complex::Complex64;
-use pxfm::{f_asinh, f_cosh, f_exp10, f_sincospi, f_sinh};
+use pxfm::{f_asinh, f_cosh, f_exp10, f_exp10m1, f_rsqrt, f_sincospi, f_sinh};
 
 /// Builder for a Chebyshev Type I IIR filter.
 ///
@@ -91,32 +92,29 @@ impl Chebyshev1Filter {
 
     /// Design the filter and return second-order sections.
     pub fn sos(self) -> Result<Vec<SosFilter<f64>>, ImpliirError> {
-        let zpk = filter_zpk(
-            self.order,
-            self.rp,
-            self.filter_type,
-            self.freqs,
-            self.fs,
-            cheb1ap,
-        )?;
+        let zpk = self.design()?;
         Ok(zpk2sos(zpk))
     }
 
     /// Design the filter and return transfer function coefficients `(b, a)`.
     pub fn ba(self) -> Result<BaFilter, ImpliirError> {
-        let zpk = filter_zpk(
-            self.order,
-            self.rp,
-            self.filter_type,
-            self.freqs,
-            self.fs,
-            cheb1ap,
-        )?;
+        let zpk = self.design()?;
         Ok(zpk2tf(&zpk))
     }
 
     /// Design the filter and return zeros, poles, and gain.
     pub fn zpk(self) -> Result<ZpkFilter, ImpliirError> {
+        self.design()
+    }
+
+    /// Validates the passband ripple and designs the filter.
+    fn design(self) -> Result<ZpkFilter, ImpliirError> {
+        // eps^2 = 10^(rp / 10) - 1 must be finite, and large enough that the passband gain
+        // 1 + eps^2 is not 1 in f64 (a ripple below about 5e-16 dB); written so that NaN fails.
+        let eps_sq = f_exp10m1(0.1 * self.rp);
+        if !(self.rp > 0.0 && eps_sq.is_finite() && 1.0 + eps_sq > 1.0) {
+            return Err(ImpliirError::InvalidRipple);
+        }
         filter_zpk(
             self.order,
             self.rp,
@@ -138,8 +136,9 @@ fn cheb1ap(order: usize, rp: f64) -> ZpkFilter {
     let n = order as f64;
 
     // Ripple factor ε and the hyperbolic parameter μ
-    let eps = (f_exp10(0.1 * rp) - 1.0).sqrt();
-    let mu = f_asinh(1.0 / eps) / n;
+    // eps^2 = 10^(rp/10) - 1 without the cancellation of `10^x - 1` for small ripples
+    let eps_sq = f_exp10m1(0.1 * rp);
+    let mu = f_asinh(f_rsqrt(eps_sq)) / n;
 
     // Poles: p = -sinh(mu + i * pi * m / (2N))  for m in -N+1, -N+3, ..., N-1
     let poles: Vec<Complex64> = (0..order)
@@ -155,13 +154,14 @@ fn cheb1ap(order: usize, rp: f64) -> ZpkFilter {
         .collect();
 
     // Gain: real(prod(-p))
-    // For even order, divide by sqrt(1 + eps^2) to normalise DC gain to -rp dB
+    // For even order, divide by sqrt(1 + eps^2) to normalize DC gain to -rp dB
     let prod_neg_p: Complex64 = poles
         .iter()
-        .fold(Complex64::from(1.0), |acc, &pi| acc * (-pi));
+        .fold(Complex64::from(1.0), |acc, &pi| cmul(acc, -pi));
     let mut k = prod_neg_p.re;
     if order.is_multiple_of(2) {
-        k /= (1.0 + eps * eps).sqrt();
+        // sqrt(1 + eps^2) = 10^(rp / 20), exactly
+        k /= f_exp10(0.05 * rp);
     }
 
     ZpkFilter {
@@ -462,5 +462,86 @@ mod cheby1_tests {
         let ba_from_zpk = zpk2tf(&zpk);
         assert_vec_close(&ba_from_zpk.b, &ba.b, "cheby1 roundtrip b");
         assert_vec_close(&ba_from_zpk.a, &ba.a, "cheby1 roundtrip a");
+    }
+
+    /// A huge ripple or a cutoff next to 0 puts poles within 4 epsilon of the unit circle.
+    #[test]
+    fn test_poles_too_close_to_the_unit_circle_are_an_error() {
+        let f = |rp, cutoff| Chebyshev1Filter::new(10, rp).lowpass(cutoff).zpk();
+        assert_eq!(
+            f(300.0, 0.3).err(),
+            Some(ImpliirError::PolesTooCloseToUnitCircle)
+        );
+        assert_eq!(
+            f(1.0, 1e-17).err(),
+            Some(ImpliirError::PolesTooCloseToUnitCircle)
+        );
+        // 1.3e-12 from the circle
+        assert!(f(200.0, 0.3).is_ok());
+    }
+
+    #[test]
+    fn test_ripple_must_be_positive_and_finite() {
+        for rp in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300, 1e6] {
+            for order in [1, 2, 4, 7] {
+                let f = Chebyshev1Filter::new(order, rp).lowpass(0.1);
+                assert_eq!(
+                    f.sos().unwrap_err(),
+                    ImpliirError::InvalidRipple,
+                    "rp={rp} n={order}"
+                );
+                assert_eq!(f.ba().unwrap_err(), ImpliirError::InvalidRipple);
+                assert_eq!(f.zpk().unwrap_err(), ImpliirError::InvalidRipple);
+            }
+        }
+        assert!(
+            Chebyshev1Filter::new(4, 1.0)
+                .lowpass(f64::NAN)
+                .sos()
+                .is_err()
+        );
+    }
+
+    /// Compares zeros or poles with a reference, as sets: each reference root must have a
+    /// computed root within `tol` relative to its size.
+    fn assert_roots_close(got: &[Complex64], expected: &[(f64, f64)], tol: f64, label: &str) {
+        assert_eq!(got.len(), expected.len(), "{label}: count");
+        let mut left: Vec<Complex64> = got.to_vec();
+        for &(re, im) in expected {
+            let e = Complex64::new(re, im);
+            let (i, d) = left
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (i, (g - e).norm()))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            assert!(d <= tol * e.norm(), "{label}: {e} is off by {d:e}");
+            left.remove(i);
+        }
+    }
+
+    /// A ripple of 1e-10 dB: `10^x - 1` used to lose about half the digits of eps^2, which put
+    /// every pole off by about 1e-7. Reference computed with 60 digits.
+    #[test]
+    fn test_tiny_ripple_is_accurate() {
+        let z = Chebyshev1Filter::new(4, 1e-10).lowpass(0.2).zpk().unwrap();
+        let tol = 1e-12;
+        assert!(
+            (z.k - 0.533_819_489_613_111_3).abs() <= tol * 0.54,
+            "gain {}",
+            z.k
+        );
+        assert_roots_close(
+            &z.p,
+            &[
+                (-0.757_222_704_061_034_3, -0.359_807_516_953_013_4),
+                (-0.757_222_704_061_034_3, 0.359_807_516_953_013_4),
+                (-0.624_652_034_909_939_5, -0.123_518_040_858_554_5),
+                (-0.624_652_034_909_939_5, 0.123_518_040_858_554_5),
+            ],
+            tol,
+            "poles",
+        );
+        assert_roots_close(&z.z, &[(-1.0, 0.0); 4], tol, "zeros");
     }
 }
